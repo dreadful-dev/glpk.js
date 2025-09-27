@@ -46,10 +46,15 @@ const glpk = function (wasmBinary=null) {
         glp_free_env = cwrap('glp_free_env', 'number', []),
         glp_write_lp = cwrap('glp_write_lp', 'number', ['number', 'number', 'string']),
         solve_lp = cwrap('solve_lp', 'number', ['number', 'number']),
-        solve_lp_exact = cwrap('solve_lp_exact', 'number', ['number', 'number']),
+        solve_lp_exact = cwrap('solve_lp_exact', 'number', ['number', 'number', 'number', 'number']),
         solve_mip = cwrap('solve_mip', 'number', ['number', 'number', 'number', 'number']),
         get_glp_smcp = cwrap('get_glp_smcp', 'number', ['number', 'number', 'number']),
-        solve_lp_itlim = cwrap('solve_lp_itlim', 'number', ['number', 'number']);
+        solve_lp_itlim = cwrap('solve_lp_itlim', 'number', ['number', 'number']),
+        set_glp_smcp_tols = cwrap('set_glp_smcp_tols', 'void', ['number','number','number','number']),
+        set_glp_smcp_presolve = cwrap('set_glp_smcp_presolve', 'void', ['number','number']),
+        set_glp_smcp_method = cwrap('set_glp_smcp_method', 'void', ['number','number']),
+        solve_lp_with_smcp = cwrap('solve_lp_with_smcp', 'number', ['number','number']),
+        free_glp_smcp = cwrap('free_glp_smcp', 'void', ['number']);
 
     const DBL_MAX = Number.MAX_VALUE;
     const INT_MAX = 2147483647;
@@ -190,7 +195,26 @@ const glpk = function (wasmBinary=null) {
                     }
                 }
             } else {
-                solve_lp_exact(P, opt.msglev, opt.tmlim, opt.itlim);
+                // If any solver knobs are provided, use caller-configured smcp; otherwise keep old path.
+                if (opt.tol_bnd != null || opt.tol_dj != null || opt.tol_piv != null) {
+                  const smcp = get_glp_smcp(opt.itlim || 0, opt.msglev, opt.tmlim);
+                  if (opt.tol_bnd != null || opt.tol_dj != null || opt.tol_piv != null) {
+                    set_glp_smcp_tols(
+                      smcp,
+                      opt.tol_bnd ?? 1e-7,
+                      opt.tol_dj ?? 1e-7,
+                      opt.tol_piv ?? 1e-9
+                    );
+                  }
+                  if (typeof opt.presol !== 'undefined') set_glp_smcp_presolve(smcp, opt.presol ? 1 : 0);
+                  if (opt.meth != null) set_glp_smcp_method(smcp, opt.meth);
+
+                  solve_lp_with_smcp(P, smcp);   // glp_simplex honoring tolerances
+                  free_glp_smcp(smcp);
+                } else {
+                  solve_lp(P, opt.msglev, opt.tmlim, opt.presol);
+                }
+
                 ret.status = glp_get_status(P);
                 ret.z = glp_get_obj_val(P);
                 ret.vars = get_vars(P);
@@ -273,6 +297,10 @@ const glpk = function (wasmBinary=null) {
             mipgap: typeof opt_.mipgap !== 'undefined' && +opt_.mipgap >= 0 ? +opt_.mipgap : 0.0,
             cb: opt_.cb
         };
+        
+        if (typeof opt_.tol_bnd !== 'undefined') options.tol_bnd = opt_.tol_bnd;
+        if (typeof opt_.tol_dj !== 'undefined') options.tol_dj = opt_.tol_dj;
+        if (typeof opt_.tol_piv !== 'undefined') options.tol_piv = opt_.tol_piv;
 
         const P = setup(lp_),
             ret = {
